@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkillForge | Enterprise Bootcamps</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f4f6f9; color: #1e293b; }
+    header { background: #0f172a; color: #fff; padding: 1.5rem 2rem; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { margin: 0; font-size: 1.5rem; color: #38bdf8; }
+    .container { max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; }
+    .card { background: #fff; border-radius: 8px; padding: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.08); display: flex; flex-direction: column; justify-content: space-between; }
+    .badge { background: #e0f2fe; color: #0369a1; padding: 0.25rem 0.6rem; border-radius: 4px; font-size: 0.8rem; font-weight: 600; display: inline-block; margin-bottom: 0.5rem; }
+    .btn { background: #2563eb; color: #fff; border: none; padding: 0.7rem 1rem; border-radius: 6px; cursor: pointer; font-weight: 600; margin-top: 1rem; }
+    .btn:hover { background: #1d4ed8; }
+    .enroll-box { background: #fff; padding: 1.5rem; border-radius: 8px; margin-top: 2rem; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    input, select { padding: 0.6rem; margin-right: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SkillForge Academy</h1>
+    <span>Cloud & DevOps Certification Tracks</span>
+  </header>
+
+  <div class="container">
+    <h2>Trending Programs</h2>
+    <div id="course-list" class="grid">Loading courses...</div>
+
+    <div class="enroll-box">
+      <h3>Quick Enroll / Request Syllabus</h3>
+      <form id="enroll-form">
+        <input type="text" id="studentName" placeholder="Full Name" required />
+        <input type="email" id="email" placeholder="Work Email" required />
+        <select id="courseSelect" required></select>
+        <button type="submit" class="btn">Enroll Now</button>
+      </form>
+      <p id="status" style="color: #16a34a; font-weight: 600;"></p>
+    </div>
+  </div>
+
+  <script>
+    async function loadCourses() {
+      const res = await fetch('/api/courses');
+      const courses = await res.json();
+      const list = document.getElementById('course-list');
+      const select = document.getElementById('courseSelect');
+
+      list.innerHTML = courses.map(c => `
+        <div class="card">
+          <div>
+            <span class="badge">${c.partner} • ${c.duration}</span>
+            <h3>${c.title}</h3>
+            <p><strong>Tuition:</strong> ${c.price}</p>
+          </div>
+          <button class="btn" onclick="selectCourse(${c.id})">Select Track</button>
+        </div>
+      `).join('');
+
+      select.innerHTML = courses.map(c => `<option value="${c.id}">${c.title}</option>`).join('');
+    }
+
+    function selectCourse(id) {
+      document.getElementById('courseSelect').value = id;
+      document.getElementById('studentName').focus();
+    }
+
+    document.getElementById('enroll-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const select = document.getElementById('courseSelect');
+      const payload = {
+        studentName: document.getElementById('studentName').value,
+        email: document.getElementById('email').value,
+        courseId: select.value,
+        courseTitle: select.options[select.selectedIndex].text
+      };
+
+      const res = await fetch('/api/enroll', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      document.getElementById('status').innerText = data.message || data.error;
+      e.target.reset();
+    });
+
+    loadCourses();
+  </script>
+</body>
+</html>

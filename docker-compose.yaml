@@ -1,0 +1,18 @@
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - course-service
+      - enrollment-service
+
+  course-service:
+    build: ./course-service
+    ports:
+      - "3001:3001"
+
+  enrollment-service:
+    build: ./enrollment-service
+    ports:
+      - "3002:3002"
