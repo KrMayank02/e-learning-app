@@ -1,0 +1,187 @@
+name: Production EKS Infrastructure & Microservices CI/CD
+
+on:
+  # 1. Automatic trigger on code push (Skips Terraform, only builds & deploys app)
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'terraform/**'
+      - 'README.md'
+
+  # 2. Manual trigger with user input for EKS Cluster creation
+  workflow_dispatch:
+    inputs:
+      provision_eks:
+        description: 'Create or update EKS Cluster & ECR via Terraform? (Select "yes" only for initial setup or infra changes)'
+        required: true
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
+      terraform_action:
+        description: 'Terraform Action (if provision_eks is yes)'
+        required: true
+        default: 'apply'
+        type: choice
+        options:
+          - 'apply'
+          - 'plan'
+          - 'destroy'
+
+env:
+  AWS_REGION: ap-south-1
+  EKS_CLUSTER_NAME: elearning-prod-cluster
+  K8S_NAMESPACE: elearning-prod
+  TF_WORKING_DIR: ./terraform
+
+permissions:
+  id-token: write # Required for keyless AWS OIDC authentication
+  contents: read
+
+jobs:
+  # =========================================================================
+  # JOB 1: TERRAFORM EKS PROVISIONING (Runs ONLY if user selects 'yes')
+  # =========================================================================
+  terraform-eks:
+    name: Provision EKS Infrastructure
+    runs-on: ubuntu-latest
+    # Runs only when manually triggered AND user explicitly selects 'yes'
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.provision_eks == 'yes'
+    environment: production-infra # Optional: Add manual approval gate in GitHub Repo Settings
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.0
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform init
+
+      - name: Terraform Validate & Format Check
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform fmt -check
+          terraform validate
+
+      - name: Terraform Plan
+        if: github.event.inputs.terraform_action == 'plan'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform plan -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
+
+      - name: Terraform Apply (Create/Update EKS & ECR)
+        if: github.event.inputs.terraform_action == 'apply'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform apply -auto-approve -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
+
+      - name: Terraform Destroy (Teardown Cluster)
+        if: github.event.inputs.terraform_action == 'destroy'
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform destroy -auto-approve -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
+
+  # =========================================================================
+  # JOB 2: BUILD & PUSH MICROSERVICES TO ECR (Runs in parallel)
+  # =========================================================================
+  build-and-push:
+    name: Build & Push (${{ matrix.service.name }})
+    needs: [terraform-eks]
+    # Run if Terraform succeeded OR was skipped (when user chose 'no' or on git push)
+    # Also prevents building if user ran 'terraform destroy'
+    if: |
+      always() &&
+      (needs.terraform-eks.result == 'success' || needs.terraform-eks.result == 'skipped') &&
+      github.event.inputs.terraform_action != 'destroy'
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - { name: frontend, path: ./frontend }
+          - { name: course-service, path: ./course-service }
+          - { name: enrollment-service, path: ./enrollment-service }
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, Tag (Git SHA) & Push to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service.path }}
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/elearning/${{ matrix.service.name }}:${{ github.sha }}
+            ${{ steps.login-ecr.outputs.registry }}/elearning/${{ matrix.service.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # =========================================================================
+  # JOB 3: ZERO-DOWNTIME DEPLOYMENT TO AMAZON EKS
+  # =========================================================================
+  deploy-eks:
+    name: Deploy to EKS Cluster
+    needs: [build-and-push]
+    runs-on: ubuntu-latest
+    environment: production-app
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR (Get Registry URL)
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Update Kubeconfig for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Deploy Manifests & Rolling Update Images
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          kubectl apply -f k8s/
+          kubectl set image deployment/frontend frontend=$ECR_REGISTRY/elearning/frontend:$IMAGE_TAG -n ${{ env.K8S_NAMESPACE }}
+          kubectl set image deployment/course-service course-service=$ECR_REGISTRY/elearning/course-service:$IMAGE_TAG -n ${{ env.K8S_NAMESPACE }}
+          kubectl set image deployment/enrollment-service enrollment-service=$ECR_REGISTRY/elearning/enrollment-service:$IMAGE_TAG -n ${{ env.K8S_NAMESPACE }}
+
+      - name: Verify Zero-Downtime Rollout
+        run: |
+          kubectl rollout status deployment/frontend -n ${{ env.K8S_NAMESPACE }} --timeout=180s
+          kubectl rollout status deployment/course-service -n ${{ env.K8S_NAMESPACE }} --timeout=180s
+          kubectl rollout status deployment/enrollment-service -n ${{ env.K8S_NAMESPACE }} --timeout=180s
+          kubectl get ingress -n ${{ env.K8S_NAMESPACE }}
