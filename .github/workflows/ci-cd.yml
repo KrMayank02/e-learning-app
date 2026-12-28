@@ -2,14 +2,14 @@ name: Production EKS Infrastructure & Microservices CI/CD
 
 on:
   # 1. Automatic trigger on code push (Skips Terraform, only builds & deploys app)
-#  push:
+  push:
     branches: [ main ]
     paths-ignore:
       - 'terraform/**'
       - 'README.md'
 
   # 2. Manual trigger with user input for EKS Cluster creation
- # workflow_dispatch:
+  workflow_dispatch:
     inputs:
       provision_eks:
         description: 'Create or update EKS Cluster & ECR via Terraform? (Select "yes" only for initial setup or infra changes)'
