@@ -7,6 +7,7 @@ on:
     paths-ignore:
       - 'terraform/**'
       - 'README.md'
+      - '.github/workflows/ci-cd.yml'
 
   # 2. Manual trigger with user input for EKS Cluster creation
   workflow_dispatch:
