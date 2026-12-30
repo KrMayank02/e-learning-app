@@ -48,7 +48,7 @@ jobs:
   # =========================================================================
   terraform-eks:
     name: Provision EKS Infrastructure
-    runs-on: [self-hosted, eks-pipeline] 
+    runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.provision_eks == 'yes'
     environment: production-infra
 
@@ -110,7 +110,7 @@ jobs:
       (needs.terraform-eks.result == 'success' || needs.terraform-eks.result == 'skipped') &&
       github.event.inputs.terraform_action != 'destroy' &&
       github.event.inputs.terraform_action != 'plan'
-    runs-on: [self-hosted, eks-pipeline]
+    runs-on: ubuntu-latest
 
     strategy:
       fail-fast: false
@@ -155,7 +155,7 @@ jobs:
   deploy-eks:
     name: Deploy to EKS Cluster
     needs: [build-and-push]
-    runs-on: [self-hosted, eks-pipeline]
+    runs-on: ubuntu-latest
     environment: production-app
 
     steps:
