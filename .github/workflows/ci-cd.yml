@@ -1,15 +1,12 @@
 name: Production EKS Infrastructure & Microservices CI/CD
 
 on:
-  # 1. Automatic trigger on code push (Skips Terraform, only builds & deploys app)
   push:
     branches: [ main ]
     paths-ignore:
       - 'terraform/**'
       - 'README.md'
-      - '.github/workflows/ci-cd.yml'
 
-  # 2. Manual trigger with user input for EKS Cluster creation
   workflow_dispatch:
     inputs:
       provision_eks:
@@ -37,19 +34,18 @@ env:
   TF_WORKING_DIR: ./terraform
 
 permissions:
-  id-token: write # Required for keyless AWS OIDC authentication
+  id-token: write
   contents: read
 
 jobs:
   # =========================================================================
-  # JOB 1: TERRAFORM EKS PROVISIONING (Runs ONLY if user selects 'yes')
+  # JOB 1: TERRAFORM EKS + ALB CONTROLLER PROVISIONING
   # =========================================================================
   terraform-eks:
     name: Provision EKS Infrastructure
     runs-on: ubuntu-latest
-    # Runs only when manually triggered AND user explicitly selects 'yes'
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.provision_eks == 'yes'
-    environment: production-infra # Optional: Add manual approval gate in GitHub Repo Settings
+    environment: production-infra
 
     steps:
       - name: Checkout Repository
@@ -81,15 +77,22 @@ jobs:
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform plan -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
 
-      - name: Terraform Apply (Create/Update EKS & ECR)
+      - name: Terraform Apply (EKS + ALB Controller + ECR)
         if: github.event.inputs.terraform_action == 'apply'
         working-directory: ${{ env.TF_WORKING_DIR }}
         run: terraform apply -auto-approve -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
 
-      - name: Terraform Destroy (Teardown Cluster)
+      - name: Cleanup Ingress & Terraform Destroy
         if: github.event.inputs.terraform_action == 'destroy'
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform destroy -auto-approve -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
+        run: |
+          if aws eks describe-cluster --region ${{ env.AWS_REGION }} --name ${{ env.EKS_CLUSTER_NAME }} >/dev/null 2>&1; then
+            aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name ${{ env.EKS_CLUSTER_NAME }}
+            kubectl delete ingress --all -n ${{ env.K8S_NAMESPACE }} --ignore-not-found=true
+            echo "Waiting 60s for AWS ALB network interfaces to detach..."
+            sleep 60
+          fi
+          terraform destroy -auto-approve -var="cluster_name=${{ env.EKS_CLUSTER_NAME }}" -var="aws_region=${{ env.AWS_REGION }}"
 
   # =========================================================================
   # JOB 2: BUILD & PUSH MICROSERVICES TO ECR (Runs in parallel)
@@ -97,8 +100,6 @@ jobs:
   build-and-push:
     name: Build & Push (${{ matrix.service.name }})
     needs: [terraform-eks]
-    # Run if Terraform succeeded OR was skipped (when user chose 'no' or on git push)
-    # Also prevents building if user ran 'terraform destroy'
     if: |
       always() &&
       (needs.terraform-eks.result == 'success' || needs.terraform-eks.result == 'skipped') &&
@@ -180,9 +181,14 @@ jobs:
           kubectl set image deployment/course-service course-service=$ECR_REGISTRY/elearning/course-service:$IMAGE_TAG -n ${{ env.K8S_NAMESPACE }}
           kubectl set image deployment/enrollment-service enrollment-service=$ECR_REGISTRY/elearning/enrollment-service:$IMAGE_TAG -n ${{ env.K8S_NAMESPACE }}
 
-      - name: Verify Zero-Downtime Rollout
+      - name: Verify Zero-Downtime Rollout & Print Live ALB URL
         run: |
           kubectl rollout status deployment/frontend -n ${{ env.K8S_NAMESPACE }} --timeout=180s
           kubectl rollout status deployment/course-service -n ${{ env.K8S_NAMESPACE }} --timeout=180s
           kubectl rollout status deployment/enrollment-service -n ${{ env.K8S_NAMESPACE }} --timeout=180s
-          kubectl get ingress -n ${{ env.K8S_NAMESPACE }}
+          echo "Waiting 90s for AWS ALB DNS address to provision..."
+          sleep 90
+          ALB_URL=$(kubectl get ingress elearning-ingress -n ${{ env.K8S_NAMESPACE }} -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          echo "========================================================"
+          echo "LIVE E-LEARNING PLATFORM URL: http://${ALB_URL}"
+          echo "========================================================"
