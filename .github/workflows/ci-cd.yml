@@ -28,6 +28,10 @@ on:
           - 'plan'
           - 'destroy'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   AWS_REGION: ap-south-1
   EKS_CLUSTER_NAME: elearning-prod-cluster
