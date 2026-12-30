@@ -108,7 +108,7 @@ jobs:
     if: |
       always() &&
       (needs.terraform-eks.result == 'success' || needs.terraform-eks.result == 'skipped') &&
-      github.event.inputs.terraform_action != 'destroy'
+      github.event.inputs.terraform_action != 'destroy' &&
       github.event.inputs.terraform_action != 'plan'
     runs-on: ubuntu-latest
 
